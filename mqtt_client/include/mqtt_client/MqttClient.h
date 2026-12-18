@@ -408,7 +408,9 @@ class MqttClient : public nodelet::Nodelet,
       ros::Publisher publisher;                 ///< generic ROS publisher
       topic_tools::ShapeShifter shape_shifter;  ///< ROS msg type ShapeShifter
       ros::Publisher latency_publisher;         ///< ROS publisher for latency
-      int queue_size = 1;                       ///< ROS publisher queue size
+      /// ROS publisher queue size; several senders may share one MQTT topic
+      /// and their messages arrive in bursts, which a queue of 1 would drop
+      int queue_size = 100;
       bool latched = false;  ///< whether to latch ROS message
     } ros;                   ///< ROS-related variables
     bool primitive = false;  ///< whether to publish as primitive message (if

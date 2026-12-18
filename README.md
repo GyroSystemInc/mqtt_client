@@ -292,7 +292,7 @@ bridge:
         mqtt:
           qos:           # [0] MQTT QoS value
         ros:
-          queue_size:    # [1] ROS publisher queue size
+          queue_size:    # [100] ROS publisher queue size
           latched:       # [false] whether to latch ROS message
 ```
 
