@@ -206,6 +206,14 @@ void MqttClient::loadParameters() {
   client_config_.tls.certificate = resolvePath(client_tls_certificate);
   client_config_.tls.key = resolvePath(client_tls_key);
 
+  // load period for resending ROS message type information
+  loadParameter("ros_msg_type/resend_period", msg_type_resend_period_, 5.0);
+  if (msg_type_resend_period_ > 0.0)
+    NODELET_INFO("Resending ROS message type information every %.1fs",
+                 msg_type_resend_period_);
+  else
+    NODELET_INFO("Sending ROS message type information with every message");
+
   // load bridge parameters from parameter server
   XmlRpc::XmlRpcValue bridge;
   if (!private_node_handle_.getParam("bridge", bridge)) {
@@ -362,21 +370,21 @@ bool MqttClient::loadParameter(const std::string& key, std::string& value,
 }
 
 
-std::filesystem::path MqttClient::resolvePath(const std::string& path_string) {
+boost::filesystem::path MqttClient::resolvePath(const std::string& path_string) {
 
-  std::filesystem::path path(path_string);
+  boost::filesystem::path path(path_string);
   if (path_string.empty()) return path;
   if (!path.has_root_path()) {
     std::string ros_home;
     ros::get_environment_variable(ros_home, "ROS_HOME");
     if (ros_home.empty())
-      ros_home = std::string(std::filesystem::current_path());
-    path = std::filesystem::path(ros_home);
-    path.append(path_string);
+      ros_home = boost::filesystem::current_path().string();
+    path = boost::filesystem::path(ros_home);
+    path /= path_string;
   }
-  if (!std::filesystem::exists(path))
+  if (!boost::filesystem::exists(path))
     NODELET_WARN("Requested path '%s' does not exist",
-                 std::string(path).c_str());
+                 path.string().c_str());
   return path;
 }
 
@@ -432,11 +440,11 @@ void MqttClient::setupClient() {
   // SSL/TLS
   if (broker_config_.tls.enabled) {
     mqtt::ssl_options ssl;
-    ssl.set_trust_store(broker_config_.tls.ca_certificate);
+    ssl.set_trust_store(broker_config_.tls.ca_certificate.string());
     if (!client_config_.tls.certificate.empty() &&
         !client_config_.tls.key.empty()) {
-      ssl.set_key_store(client_config_.tls.certificate);
-      ssl.set_private_key(client_config_.tls.key);
+      ssl.set_key_store(client_config_.tls.certificate.string());
+      ssl.set_private_key(client_config_.tls.key.string());
       if (!client_config_.tls.password.empty())
         ssl.set_private_key_password(client_config_.tls.password);
     }
@@ -454,7 +462,7 @@ void MqttClient::setupClient() {
     if (client_config_.buffer.enabled) {
       client_ = std::shared_ptr<mqtt::async_client>(new mqtt::async_client(
         uri, client_config_.id, client_config_.buffer.size,
-        client_config_.buffer.directory));
+        client_config_.buffer.directory.string()));
     } else {
       client_ = std::shared_ptr<mqtt::async_client>(
         new mqtt::async_client(uri, client_config_.id));
@@ -521,28 +529,51 @@ void MqttClient::ros2mqtt(const topic_tools::ShapeShifter::ConstPtr& ros_msg,
 
   } else {  // publish as complete ROS message incl. ROS message type
 
-    // serialize ROS message type to buffer
-    uint32_t msg_type_length =
-      ros::serialization::serializationLength(ros_msg_type);
-    std::vector<uint8_t> msg_type_buffer;
-    msg_type_buffer.resize(msg_type_length);
-    ros::serialization::OStream msg_type_stream(msg_type_buffer.data(),
-                                                msg_type_length);
-    ros::serialization::serialize(msg_type_stream, ros_msg_type);
+    // ROS message type information is retained by the broker, so it only has
+    // to be sent with the first message, when the type changes, after every
+    // (re)connect to the broker (which may have lost it) and periodically as
+    // a safeguard, instead of with every single message
+    const uint32_t connection = connection_count_;
+    const auto now = std::chrono::steady_clock::now();
+    const bool send_msg_type =
+      msg_type_resend_period_ <= 0.0 ||
+      ros2mqtt.sent_type.md5 != ros_msg_type.md5 ||
+      ros2mqtt.sent_type.stamped != ros_msg_type.stamped ||
+      ros2mqtt.sent_type.connection != connection ||
+      std::chrono::duration<double>(now - ros2mqtt.sent_type.time).count() >=
+        msg_type_resend_period_;
 
-    // send ROS message type information to MQTT broker
-    mqtt_topic = kRosMsgTypeMqttTopicPrefix + ros2mqtt.mqtt.topic;
-    try {
-      NODELET_DEBUG("Sending ROS message type to MQTT broker on topic '%s' ...",
-                    mqtt_topic.c_str());
-      mqtt::message_ptr mqtt_msg =
-        mqtt::make_message(mqtt_topic, msg_type_buffer.data(),
-                           msg_type_buffer.size(), ros2mqtt.mqtt.qos, true);
-      client_->publish(mqtt_msg);
-    } catch (const mqtt::exception& e) {
-      NODELET_WARN(
-        "Publishing ROS message type information to MQTT topic '%s' failed: %s",
-        mqtt_topic.c_str(), e.what());
+    if (send_msg_type) {
+
+      // serialize ROS message type to buffer
+      uint32_t msg_type_length =
+        ros::serialization::serializationLength(ros_msg_type);
+      std::vector<uint8_t> msg_type_buffer;
+      msg_type_buffer.resize(msg_type_length);
+      ros::serialization::OStream msg_type_stream(msg_type_buffer.data(),
+                                                  msg_type_length);
+      ros::serialization::serialize(msg_type_stream, ros_msg_type);
+
+      // send ROS message type information to MQTT broker
+      mqtt_topic = kRosMsgTypeMqttTopicPrefix + ros2mqtt.mqtt.topic;
+      try {
+        NODELET_DEBUG(
+          "Sending ROS message type to MQTT broker on topic '%s' ...",
+          mqtt_topic.c_str());
+        mqtt::message_ptr mqtt_msg =
+          mqtt::make_message(mqtt_topic, msg_type_buffer.data(),
+                             msg_type_buffer.size(), ros2mqtt.mqtt.qos, true);
+        client_->publish(mqtt_msg);
+        ros2mqtt.sent_type.md5 = ros_msg_type.md5;
+        ros2mqtt.sent_type.stamped = ros_msg_type.stamped;
+        ros2mqtt.sent_type.connection = connection;
+        ros2mqtt.sent_type.time = now;
+      } catch (const mqtt::exception& e) {
+        NODELET_WARN(
+          "Publishing ROS message type information to MQTT topic '%s' failed: "
+          "%s",
+          mqtt_topic.c_str(), e.what());
+      }
     }
 
     // build MQTT payload for ROS message (R) as [R]
@@ -801,6 +832,7 @@ void MqttClient::mqtt2primitive(mqtt::const_message_ptr mqtt_msg) {
 void MqttClient::connected(const std::string& cause) {
 
   is_connected_ = true;
+  ++connection_count_;
   std::string as_client =
     client_config_.id.empty()
       ? ""
@@ -812,8 +844,18 @@ void MqttClient::connected(const std::string& cause) {
   for (auto& mqtt2ros_p : mqtt2ros_) {
     Mqtt2RosInterface& mqtt2ros = mqtt2ros_p.second;
     std::string mqtt_topic = mqtt2ros_p.first;
-    if (!mqtt2ros.primitive)  // subscribe topics for ROS message types first
+    if (!mqtt2ros.primitive) {
+      // if the ROS message type is already known from a previous connection,
+      // the data topic has to be subscribed again right away: it is otherwise
+      // only subscribed when the type changes (see message_arrived()), which
+      // does not happen after a reconnect, so no data would be received
+      if (!mqtt2ros.ros.publisher.getTopic().empty()) {
+        client_->subscribe(mqtt_topic, mqtt2ros.mqtt.qos);
+        NODELET_INFO("Subscribed MQTT topic '%s' again", mqtt_topic.c_str());
+      }
+      // subscribe topics for ROS message types first
       mqtt_topic = kRosMsgTypeMqttTopicPrefix + mqtt_topic;
+    }
     client_->subscribe(mqtt_topic, mqtt2ros.mqtt.qos);
     NODELET_DEBUG("Subscribed MQTT topic '%s'", mqtt_topic.c_str());
   }
@@ -822,9 +864,12 @@ void MqttClient::connected(const std::string& cause) {
 
 void MqttClient::connection_lost(const std::string& cause) {
 
+  // the client reconnects automatically (see setupClient()), calling
+  // connect() here as well can fail with 'MQTT error [-18]: Connect or
+  // disconnect command ignored' while that reconnect is in progress, which
+  // would terminate the node
   NODELET_ERROR("Connection to broker lost, will try to reconnect...");
   is_connected_ = false;
-  connect();
 }
 
 

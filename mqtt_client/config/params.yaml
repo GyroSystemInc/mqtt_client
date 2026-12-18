@@ -1,6 +1,11 @@
 broker:
   host: localhost
   port: 1883
+# seconds between resends of the ROS message type definition (it is always
+# sent on the first message, on type change and after every reconnect);
+# 0 sends it with every message
+ros_msg_type:
+  resend_period: 5.0
 bridge:
   ros2mqtt:
     - ros_topic: /ping/ros

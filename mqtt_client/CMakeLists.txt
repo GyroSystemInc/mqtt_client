@@ -103,6 +103,8 @@ elseif(${ROS_VERSION} EQUAL 1)
   find_package(fmt REQUIRED)
   set(fmt_LIBRARIES fmt::fmt)
 
+  find_package(Boost REQUIRED COMPONENTS filesystem system)
+
 
   ## Uncomment this if the package has a setup.py. This macro ensures
   ## modules and global scripts declared therein get installed
@@ -210,6 +212,7 @@ elseif(${ROS_VERSION} EQUAL 1)
   include_directories(
     include
     ${catkin_INCLUDE_DIRS}
+    ${Boost_INCLUDE_DIRS}
   )
 
   ## Declare a C++ library
@@ -242,6 +245,7 @@ elseif(${ROS_VERSION} EQUAL 1)
     ${catkin_LIBRARIES}
     ${fmt_LIBRARIES}
     ${PahoMqttCpp_LIBRARIES}
+    ${Boost_LIBRARIES}
   )
 
   #############

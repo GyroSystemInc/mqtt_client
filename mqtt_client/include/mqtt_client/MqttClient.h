@@ -27,7 +27,9 @@ SOFTWARE.
 
 #pragma once
 
-#include <filesystem>
+#include <atomic>
+#include <boost/filesystem.hpp>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -166,9 +168,9 @@ class MqttClient : public nodelet::Nodelet,
    *
    * @param   path_string  (relative) path as string
    *
-   * @return  std::filesystem::path  path variable
+   * @return  boost::filesystem::path  path variable
    */
-  std::filesystem::path resolvePath(const std::string& path_string);
+  boost::filesystem::path resolvePath(const std::string& path_string);
 
   /**
    * @brief Initializes broker connection and subscriptions.
@@ -336,7 +338,7 @@ class MqttClient : public nodelet::Nodelet,
     std::string pass;  ///< password
     struct {
       bool enabled;  ///< whether to connect via SSL/TLS
-      std::filesystem::path
+      boost::filesystem::path
         ca_certificate;  ///< public CA certificate trusted by client
     } tls;               ///< SSL/TLS-related variables
   };
@@ -349,7 +351,7 @@ class MqttClient : public nodelet::Nodelet,
     struct {
       bool enabled;                     ///< whether client buffer is enabled
       int size;                         ///< client buffer size
-      std::filesystem::path directory;  ///< client buffer directory
+      boost::filesystem::path directory;  ///< client buffer directory
     } buffer;                           ///< client buffer-related variables
     struct {
       std::string topic;         ///< last-will topic
@@ -361,8 +363,8 @@ class MqttClient : public nodelet::Nodelet,
     double keep_alive_interval;  ///< keep-alive interval
     int max_inflight;            ///< maximum number of inflight messages
     struct {
-      std::filesystem::path certificate;    ///< client certificate
-      std::filesystem::path key;            ///< client private keyfile
+      boost::filesystem::path certificate;    ///< client certificate
+      boost::filesystem::path key;            ///< client private keyfile
       std::string password;                 ///< decryption password for private key
       int version;                          ///< TLS version (https://github.com/eclipse/paho.mqtt.cpp/blob/master/src/mqtt/ssl_options.h#L305)
       bool verify;                          ///< Verify the client should conduct
@@ -386,6 +388,12 @@ class MqttClient : public nodelet::Nodelet,
     } mqtt;                   ///< MQTT-related variables
     bool primitive = false;   ///< whether to publish as primitive message
     bool stamped = false;     ///< whether to inject timestamp in MQTT message
+    struct {
+      std::string md5;  ///< MD5 of the ROS message type sent last
+      bool stamped = false;  ///< stamped flag sent with it
+      uint32_t connection = 0;  ///< broker connection it was sent on
+      std::chrono::steady_clock::time_point time;  ///< when it was sent
+    } sent_type;  ///< ROS message type information sent last
   };
 
   /**
@@ -443,6 +451,24 @@ class MqttClient : public nodelet::Nodelet,
    * @brief Status variable keeping track of connection status to broker
    */
   bool is_connected_ = false;
+
+  /**
+   * @brief Number of successful (re)connects to the broker so far
+   *
+   * Incremented in connected(), which runs on the MQTT callback thread, and
+   * read in ros2mqtt() to resend ROS message type information after every
+   * (re)connect.
+   */
+  std::atomic<uint32_t> connection_count_{0};
+
+  /**
+   * @brief Period in seconds for resending ROS message type information
+   *
+   * The type information is always sent with the first message, when the
+   * type changes and after every (re)connect to the broker; in between it is
+   * only resent after this period. A value <= 0 sends it with every message.
+   */
+  double msg_type_resend_period_ = 5.0;
 
   /**
    * @brief Broker parameters
