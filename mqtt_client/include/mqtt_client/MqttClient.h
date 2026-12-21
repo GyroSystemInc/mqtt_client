@@ -32,6 +32,7 @@ SOFTWARE.
 #include <chrono>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include <fmt/format.h>
@@ -68,6 +69,12 @@ class MqttClient : public nodelet::Nodelet,
    * Overrides nodelet::Nodelet::onInit().
    */
   virtual void onInit() override;
+
+  /**
+   * @brief Stops message_arrived() before the members it publishes through
+   * are destroyed.
+   */
+  virtual ~MqttClient();
 
   /**
    * @brief Loads ROS parameters from parameter server.
@@ -254,6 +261,19 @@ class MqttClient : public nodelet::Nodelet,
    * @param   cause
    */
   void connected(const std::string& cause) override;
+
+  /**
+   * @brief Subscribes an MQTT topic at the broker.
+   *
+   * Called from connected() and message_arrived(); virtual so that tests can
+   * observe or fail the subscriptions without a broker.
+   *
+   * @param   mqtt_topic  MQTT topic
+   * @param   qos         MQTT QoS value
+   *
+   * @throws  mqtt::exception  if the subscription cannot be requested
+   */
+  virtual void subscribeMqttTopic(const std::string& mqtt_topic, int qos);
 
   /**
    * @brief Callback for when the client has lost connection to the broker.
@@ -481,6 +501,18 @@ class MqttClient : public nodelet::Nodelet,
    * @brief Client parameters
    */
   ClientConfig client_config_;
+
+  /**
+   * @brief Guards shutting_down_; held by message_arrived() and connected()
+   * for the whole call. Declared before client_ so it outlives the MQTT
+   * client's callback thread.
+   */
+  std::mutex shutdown_mutex_;
+
+  /**
+   * @brief Set at destruction; MQTT callbacks then return without doing work
+   */
+  bool shutting_down_ = false;
 
   /**
    * @brief MQTT client variable

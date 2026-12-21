@@ -248,6 +248,19 @@ elseif(${ROS_VERSION} EQUAL 1)
     ${Boost_LIBRARIES}
   )
 
+  ## Tests: need a ROS master (started by rostest), but no MQTT broker
+  if(CATKIN_ENABLE_TESTING)
+    find_package(rostest REQUIRED)
+    add_rostest_gtest(${PROJECT_NAME}-test-reconnect
+      test/reconnect.test
+      test/test_reconnect.cpp
+    )
+    target_link_libraries(${PROJECT_NAME}-test-reconnect
+      ${PROJECT_NAME}
+      ${catkin_LIBRARIES}
+    )
+  endif()
+
   #############
   ## Install ##
   #############

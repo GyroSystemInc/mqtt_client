@@ -829,7 +829,20 @@ void MqttClient::mqtt2primitive(mqtt::const_message_ptr mqtt_msg) {
 }
 
 
+MqttClient::~MqttClient() {
+
+  // the MQTT client delivers messages on its own thread until client_ is
+  // destroyed, which happens after the ROS publishers are destroyed: wait
+  // for a delivery in progress and make later ones return early
+  std::lock_guard<std::mutex> lock(shutdown_mutex_);
+  shutting_down_ = true;
+}
+
+
 void MqttClient::connected(const std::string& cause) {
+
+  std::lock_guard<std::mutex> lock(shutdown_mutex_);
+  if (shutting_down_) return;
 
   is_connected_ = true;
   ++connection_count_;
@@ -843,22 +856,41 @@ void MqttClient::connected(const std::string& cause) {
   // subscribe MQTT topics
   for (auto& mqtt2ros_p : mqtt2ros_) {
     Mqtt2RosInterface& mqtt2ros = mqtt2ros_p.second;
-    std::string mqtt_topic = mqtt2ros_p.first;
-    if (!mqtt2ros.primitive) {
-      // if the ROS message type is already known from a previous connection,
-      // the data topic has to be subscribed again right away: it is otherwise
-      // only subscribed when the type changes (see message_arrived()), which
+    const std::string& mqtt_topic = mqtt2ros_p.first;
+    // this runs on the MQTT client's own thread: an exception that escapes
+    // here would terminate the node, e.g. if the connection drops again
+    // right away; the topics are subscribed on the next connection instead
+    try {
+      if (mqtt2ros.primitive) {
+        subscribeMqttTopic(mqtt_topic, mqtt2ros.mqtt.qos);
+        NODELET_DEBUG("Subscribed MQTT topic '%s'", mqtt_topic.c_str());
+        continue;
+      }
+      // subscribe the topic for the ROS message type first, so that the
+      // retained type arrives before any data and a type that changed while
+      // disconnected is picked up before data is decoded
+      const std::string type_topic = kRosMsgTypeMqttTopicPrefix + mqtt_topic;
+      subscribeMqttTopic(type_topic, mqtt2ros.mqtt.qos);
+      NODELET_DEBUG("Subscribed MQTT topic '%s'", type_topic.c_str());
+      // if the type is already known from a previous connection, the data
+      // topic has to be subscribed again here: it is otherwise only
+      // subscribed when the type changes (see message_arrived()), which
       // does not happen after a reconnect, so no data would be received
       if (!mqtt2ros.ros.publisher.getTopic().empty()) {
-        client_->subscribe(mqtt_topic, mqtt2ros.mqtt.qos);
+        subscribeMqttTopic(mqtt_topic, mqtt2ros.mqtt.qos);
         NODELET_INFO("Subscribed MQTT topic '%s' again", mqtt_topic.c_str());
       }
-      // subscribe topics for ROS message types first
-      mqtt_topic = kRosMsgTypeMqttTopicPrefix + mqtt_topic;
+    } catch (const mqtt::exception& e) {
+      NODELET_WARN("Failed to subscribe MQTT topic '%s': %s",
+                   mqtt_topic.c_str(), e.what());
     }
-    client_->subscribe(mqtt_topic, mqtt2ros.mqtt.qos);
-    NODELET_DEBUG("Subscribed MQTT topic '%s'", mqtt_topic.c_str());
   }
+}
+
+
+void MqttClient::subscribeMqttTopic(const std::string& mqtt_topic, int qos) {
+
+  client_->subscribe(mqtt_topic, qos);
 }
 
 
@@ -889,6 +921,9 @@ bool MqttClient::isConnectedService(
 
 
 void MqttClient::message_arrived(mqtt::const_message_ptr mqtt_msg) {
+
+  std::lock_guard<std::mutex> lock(shutdown_mutex_);
+  if (shutting_down_) return;
 
   // instantly take arrival timestamp
   ros::WallTime arrival_stamp = ros::WallTime::now();
@@ -953,9 +988,17 @@ void MqttClient::message_arrived(mqtt::const_message_ptr mqtt_msg) {
         node_handle_, mqtt2ros.ros.topic, mqtt2ros.ros.queue_size,
         mqtt2ros.ros.latched);
 
-      // subscribe to MQTT topic with actual ROS messages
-      client_->subscribe(mqtt_data_topic, mqtt2ros.mqtt.qos);
-      NODELET_DEBUG("Subscribed MQTT topic '%s'", mqtt_data_topic.c_str());
+      // subscribe to MQTT topic with actual ROS messages; this runs on the
+      // MQTT client's own thread, where an exception that escapes would
+      // terminate the node, e.g. if the connection was just lost; the topic
+      // is then subscribed on the next connection (see connected())
+      try {
+        subscribeMqttTopic(mqtt_data_topic, mqtt2ros.mqtt.qos);
+        NODELET_DEBUG("Subscribed MQTT topic '%s'", mqtt_data_topic.c_str());
+      } catch (const mqtt::exception& e) {
+        NODELET_WARN("Failed to subscribe MQTT topic '%s': %s",
+                     mqtt_data_topic.c_str(), e.what());
+      }
     }
 
   } else {

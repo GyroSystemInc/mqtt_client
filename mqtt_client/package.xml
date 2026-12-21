@@ -36,6 +36,7 @@
   <depend condition="$ROS_VERSION == 1">paho-mqtt-cpp</depend>
   <depend condition="$ROS_VERSION == 1">roscpp</depend>
   <depend condition="$ROS_VERSION == 1">topic_tools</depend>
+  <test_depend condition="$ROS_VERSION == 1">rostest</test_depend>
 
   <export>
     <build_type condition="$ROS_VERSION == 1">catkin</build_type>
